@@ -75,7 +75,7 @@ const NAV_SECTIONS: NavSection[] = [
   {
     title: 'Deduction & Tools',
     items: [
-      { id: 'tutor', label: 'Socratic Tutor (Hypatia)', icon: Bot },
+      { id: 'tutor', label: 'Socratic AI (THEOREM)', icon: Bot, badge: 'Adaptive' },
       { id: 'detective', label: 'Mathematical Detective', icon: Search },
       { id: 'sandbox', label: 'Mathematical Sandbox', icon: Terminal },
       { id: 'toolbox', label: 'Interactive Toolbox', icon: Wrench },
