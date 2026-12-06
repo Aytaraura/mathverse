@@ -11,6 +11,7 @@ import { MathverseAI } from './components/ai/MathverseAI';
 import { GraphingStudio } from './components/tools/GraphingStudio';
 import { DiscoveryLab } from './components/features/DiscoveryLab';
 import { PersonalNotebook } from './components/features/PersonalNotebook';
+import { VisualLearningStudio } from './components/features/VisualLearningStudio';
 
 // Classical & 3D Mathverse Sections
 import { MathUniverse3D } from './components/universe/MathUniverse3D';
@@ -101,6 +102,8 @@ export const App: React.FC = () => {
             onNavigateTopic={(tab) => setActiveTab(tab)}
           />
         );
+      case 'visual_studio':
+        return <VisualLearningStudio onAskAI={handleLaunchAI} />;
       case 'geometry_universe':
         return <GeometryUniverse />;
       case 'topic_quizzes':

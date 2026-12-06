@@ -8,10 +8,14 @@
  * 5. Free public inference integration with graceful fallback
  */
 
+import { VisualModelConfig } from '../types/visualEngine';
+import { matchVisualModelFromPrompt } from './visualExplanationService';
+
 export interface MathAIMessage {
   id: string;
   sender: 'user' | 'assistant';
   text: string;
+  imageUrl?: string;
   latex?: string;
   steps?: { stepNum: number; instruction: string; mathLatex?: string }[];
   hints?: string[];
@@ -26,6 +30,7 @@ export interface MathAIMessage {
     errorLocation?: string;
     correction?: string;
   };
+  visualModel?: VisualModelConfig;
   timestamp: number;
 }
 
@@ -44,12 +49,21 @@ export interface SolverResponse {
     errorLocation?: string;
     correction?: string;
   };
+  visualModel?: VisualModelConfig;
 }
 
 /**
  * Intelligent Client-Side Mathematical Reasoning Engine
  */
 export function solveMathOffline(query: string, mode: 'simple' | 'advanced' = 'advanced'): SolverResponse {
+  const res = solveMathOfflineCore(query, mode);
+  return {
+    ...res,
+    visualModel: matchVisualModelFromPrompt(query)
+  };
+}
+
+function solveMathOfflineCore(query: string, mode: 'simple' | 'advanced' = 'advanced'): SolverResponse {
   const q = query.toLowerCase().trim();
 
   // 1. DERIVATIVES

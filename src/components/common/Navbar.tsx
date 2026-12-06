@@ -64,6 +64,7 @@ export const Navbar: React.FC<NavbarProps> = ({
       <div className="hidden xl:flex items-center gap-1 bg-[#09071c]/90 border border-violet-500/20 p-1 rounded-2xl backdrop-blur-xl">
         {[
           { id: 'universe', label: '3D Cosmos', icon: Orbit, isGlow: true },
+          { id: 'visual_studio', label: 'Visual Studio' },
           { id: 'formula_library', label: 'Formulas' },
           { id: 'mathverse_ai', label: 'Hypatia AI' },
           { id: 'geometry_universe', label: 'Geometry 3D' },

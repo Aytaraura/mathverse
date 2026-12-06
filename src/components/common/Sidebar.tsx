@@ -37,7 +37,8 @@ const NAV_SECTIONS: NavSection[] = [
     title: 'Formula & AI Intelligence',
     items: [
       { id: 'formula_library', label: 'Formula Encyclopedia', icon: BookOpen, badge: 'SM-2 Memory', badgeColor: 'bg-amber-500/20 text-amber-300 border-amber-500/30' },
-      { id: 'mathverse_ai', label: 'Hypatia AI Assistant', icon: Bot, badge: 'Free Solver', badgeColor: 'bg-violet-500/20 text-violet-300 border-violet-500/30' },
+      { id: 'mathverse_ai', label: 'Hypatia AI Assistant', icon: Bot, badge: 'Visual AI', badgeColor: 'bg-violet-500/20 text-violet-300 border-violet-500/30' },
+      { id: 'visual_studio', label: 'Visual Learning Studio', icon: Sparkles, badge: '2D/3D Lab', badgeColor: 'bg-fuchsia-500/20 text-fuchsia-300 border-fuchsia-500/30' },
       { id: 'geometry_universe', label: '3D Geometry Universe', icon: Compass, badge: 'Solids' },
       { id: 'topic_quizzes', label: 'Complete Topic Quizzes', icon: GraduationCap, badge: 'Quizzes' }
     ]

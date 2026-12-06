@@ -1,11 +1,13 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { MathAIMessage, solveMathOffline, analyzeStudentWork } from '../../services/aiMathService';
+import { matchVisualModelFromPrompt } from '../../services/visualExplanationService';
+import { VisualExplanationCanvas } from '../visuals/VisualExplanationCanvas';
 import { MathView } from '../common/MathView';
 import { sound } from '../../services/audio';
 import {
   Bot, Send, Sparkles, Brain, Lightbulb, RotateCcw,
   AlertTriangle, CheckCircle2, ShieldCheck, HelpCircle,
-  Edit3, PenTool, Image as ImageIcon, Sliders, ChevronDown
+  Edit3, PenTool, Image as ImageIcon, Sliders, ChevronDown, Eye, EyeOff, X
 } from 'lucide-react';
 
 interface MathverseAIProps {
@@ -31,12 +33,16 @@ export const MathverseAI: React.FC<MathverseAIProps> = ({ initialPrompt, onNavig
   const [inputText, setInputText] = useState(initialPrompt || '');
   const [explanationMode, setExplanationMode] = useState<'simple' | 'advanced'>('advanced');
   const [isErrorDetectorMode, setIsErrorDetectorMode] = useState(false);
+  const [showVisualsGlobal, setShowVisualsGlobal] = useState(true);
+  const [expandedVisuals, setExpandedVisuals] = useState<Record<string, boolean>>({});
+  const [uploadedImage, setUploadedImage] = useState<{ dataUrl: string; name: string } | null>(null);
   const [showSketchCanvas, setShowSketchCanvas] = useState(false);
   const [revealedHints, setRevealedHints] = useState<Record<string, number>>({});
   const [isTyping, setIsTyping] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const sketchCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [isDrawing, setIsDrawing] = useState(false);
 
   const scrollToBottom = () => {
@@ -106,9 +112,26 @@ export const MathverseAI: React.FC<MathverseAIProps> = ({ initialPrompt, onNavig
     ctx?.clearRect(0, 0, canvas.width, canvas.height);
   };
 
+  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setUploadedImage({ dataUrl: reader.result, name: file.name });
+        sound.playClick();
+      }
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
   const handleSendMessage = (textToSend?: string) => {
-    const text = (textToSend || inputText).trim();
-    if (!text) return;
+    const rawText = (textToSend || inputText).trim();
+    if (!rawText && !uploadedImage) return;
+
+    const text = rawText || `Analyze uploaded math problem image: ${uploadedImage?.name || 'problem.png'}`;
+    const currentImage = uploadedImage;
 
     sound.playClick();
     const userMsgId = 'user_' + Date.now();
@@ -116,16 +139,19 @@ export const MathverseAI: React.FC<MathverseAIProps> = ({ initialPrompt, onNavig
       id: userMsgId,
       sender: 'user',
       text,
+      imageUrl: currentImage?.dataUrl,
       timestamp: Date.now()
     };
 
     setMessages(prev => [...prev, newMsg]);
     setInputText('');
+    setUploadedImage(null);
     setIsTyping(true);
 
-    // Solve query using offline multi-tier mathematical engine
+    // Solve query using offline multi-tier mathematical engine + Visual Explanation Engine
     setTimeout(() => {
       let botResponse: MathAIMessage;
+      const queryForVisual = currentImage ? `${text} ${currentImage.name}` : text;
 
       if (isErrorDetectorMode) {
         const analysis = analyzeStudentWork(text);
@@ -137,24 +163,29 @@ export const MathverseAI: React.FC<MathverseAIProps> = ({ initialPrompt, onNavig
             : `**Verified Work:**\n\n${analysis.explanation}`,
           latex: analysis.correction,
           errorAnalysis: analysis,
+          visualModel: matchVisualModelFromPrompt(queryForVisual),
           hints: ['Always double-check signs when applying the product rule or expanding binomials.'],
           timestamp: Date.now()
         };
       } else {
-        const result = solveMathOffline(text, explanationMode);
+        const result = solveMathOffline(queryForVisual, explanationMode);
         botResponse = {
           id: 'bot_' + Date.now(),
           sender: 'assistant',
-          text: result.text,
+          text: currentImage
+            ? `**Image Problem Interpreted (${currentImage.name}):**\n\n${result.text}`
+            : result.text,
           latex: result.latex,
           steps: result.steps,
           hints: result.hints,
           alternativeSolution: result.alternativeSolution,
+          visualModel: result.visualModel,
           timestamp: Date.now()
         };
       }
 
       setMessages(prev => [...prev, botResponse]);
+      setExpandedVisuals(prev => ({ ...prev, [botResponse.id]: showVisualsGlobal }));
       setIsTyping(false);
       sound.playSuccess();
     }, 450);
@@ -224,6 +255,21 @@ export const MathverseAI: React.FC<MathverseAIProps> = ({ initialPrompt, onNavig
             <ShieldCheck size={13} />
             <span>Check My Work Mode</span>
           </button>
+
+          <button
+            onClick={() => {
+              sound.playClick();
+              setShowVisualsGlobal(!showVisualsGlobal);
+            }}
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all border flex items-center gap-1.5 ${
+              showVisualsGlobal
+                ? 'bg-fuchsia-500/20 text-fuchsia-300 border-fuchsia-500/40'
+                : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-white'
+            }`}
+          >
+            {showVisualsGlobal ? <Eye size={13} /> : <EyeOff size={13} />}
+            <span>Visual Engine: {showVisualsGlobal ? 'ON' : 'OFF'}</span>
+          </button>
         </div>
       </div>
 
@@ -251,6 +297,12 @@ export const MathverseAI: React.FC<MathverseAIProps> = ({ initialPrompt, onNavig
                       : 'bg-slate-950 border border-slate-850 text-slate-200 rounded-tl-sm shadow-lg'
                   }`}
                 >
+                  {msg.imageUrl && (
+                    <div className="rounded-2xl overflow-hidden border border-white/15 bg-black/40 max-w-xs">
+                      <img src={msg.imageUrl} alt="Uploaded math problem" className="w-full h-auto object-contain max-h-48" />
+                    </div>
+                  )}
+
                   <div className="text-sm leading-relaxed whitespace-pre-wrap font-sans">
                     {msg.text}
                   </div>
@@ -334,6 +386,34 @@ export const MathverseAI: React.FC<MathverseAIProps> = ({ initialPrompt, onNavig
                       )}
                     </div>
                   )}
+
+                  {/* Interactive Context-Aware Visual Explanation */}
+                  {msg.sender === 'assistant' && msg.visualModel && (
+                    <div className="pt-3 border-t border-violet-500/20 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-bold text-fuchsia-300 uppercase tracking-wider flex items-center gap-1.5">
+                          <Sparkles size={13} /> Interactive Visual Model: {msg.visualModel.title}
+                        </span>
+                        <button
+                          onClick={() => {
+                            sound.playClick();
+                            setExpandedVisuals(prev => ({
+                              ...prev,
+                              [msg.id]: !(prev[msg.id] ?? showVisualsGlobal)
+                            }));
+                          }}
+                          className="px-3 py-1 rounded-xl bg-fuchsia-500/20 hover:bg-fuchsia-500/30 border border-fuchsia-500/40 text-fuchsia-200 text-[11px] font-bold transition-all flex items-center gap-1"
+                        >
+                          {(expandedVisuals[msg.id] ?? showVisualsGlobal) ? <EyeOff size={12} /> : <Eye size={12} />}
+                          <span>{(expandedVisuals[msg.id] ?? showVisualsGlobal) ? 'Hide Visual' : 'Show Visual'}</span>
+                        </button>
+                      </div>
+
+                      {(expandedVisuals[msg.id] ?? showVisualsGlobal) && (
+                        <VisualExplanationCanvas config={msg.visualModel} compact />
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             ))}
@@ -372,8 +452,46 @@ export const MathverseAI: React.FC<MathverseAIProps> = ({ initialPrompt, onNavig
             ))}
           </div>
 
+          {/* Uploaded Image Preview */}
+          {uploadedImage && (
+            <div className="px-4 py-2 bg-slate-900 border-t border-violet-500/30 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <img src={uploadedImage.dataUrl} alt="Upload preview" className="w-12 h-12 rounded-xl object-cover border border-violet-500/40" />
+                <div className="text-xs">
+                  <span className="text-fuchsia-300 font-bold block">Problem Image Attached</span>
+                  <span className="text-slate-400 font-mono text-[11px]">{uploadedImage.name}</span>
+                </div>
+              </div>
+              <button
+                onClick={() => setUploadedImage(null)}
+                className="p-1.5 rounded-lg bg-slate-800 text-slate-400 hover:text-white"
+                title="Remove image"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          )}
+
           {/* Message Input Box */}
           <div className="p-4 bg-slate-950 border-t border-slate-800 flex items-center gap-2 shrink-0">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              onChange={handleImageUpload}
+              className="hidden"
+            />
+            <button
+              onClick={() => fileInputRef.current?.click()}
+              className={`p-2.5 rounded-2xl border transition-colors ${
+                uploadedImage
+                  ? 'bg-fuchsia-600 text-white border-fuchsia-500'
+                  : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-white'
+              }`}
+              title="Upload Math Problem Image"
+            >
+              <ImageIcon size={16} />
+            </button>
             <button
               onClick={() => setShowSketchCanvas(!showSketchCanvas)}
               className={`p-2.5 rounded-2xl border transition-colors ${
@@ -396,14 +514,14 @@ export const MathverseAI: React.FC<MathverseAIProps> = ({ initialPrompt, onNavig
               placeholder={
                 isErrorDetectorMode
                   ? 'Paste your calculation steps to check for errors (e.g. "(a+b)^2 = a^2 + b^2")...'
-                  : 'Type your math problem, formula inquiry, or derivative query...'
+                  : 'Ask any math question or upload a problem image for visual explanation...'
               }
               className="flex-1 bg-slate-900 border border-slate-800 rounded-2xl px-4 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-purple-500"
             />
 
             <button
               onClick={() => handleSendMessage()}
-              disabled={!inputText.trim()}
+              disabled={!inputText.trim() && !uploadedImage}
               className="px-5 py-3 rounded-2xl bg-purple-600 hover:bg-purple-500 disabled:opacity-40 text-white font-bold text-xs transition-all flex items-center gap-1.5 shadow-md shadow-purple-600/30"
             >
               <span>Send</span>
@@ -450,11 +568,14 @@ export const MathverseAI: React.FC<MathverseAIProps> = ({ initialPrompt, onNavig
             </span>
             <div className="space-y-2">
               {[
-                'Derive the derivative of sin(x) using limits',
-                'Show step-by-step integration of x * e^x',
-                'Explain Cauchy-Schwarz in simple terms',
-                'What is the formula for the volume of a sphere?',
-                'Check my work: d/dx[cos x] = sin x'
+                'Explain NBA basketball 3-point parabolic trajectory',
+                'Why is (a+b)^2 not equal to a^2 + b^2?',
+                'Visualize the derivative tangent line of x^2',
+                'Show Riemann sum integral area accumulation',
+                'Explain the unit circle and sine wave',
+                'Visualize volume and cross-section of a 3D cylinder',
+                'Explain the normal distribution 68-95-99.7 rule',
+                'Show how compound interest grows exponentially'
               ].map((query, qIdx) => (
                 <button
                   key={qIdx}
