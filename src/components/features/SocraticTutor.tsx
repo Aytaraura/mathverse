@@ -8,10 +8,18 @@ import {
   StudentLevel,
   TeachingStyle
 } from '../../services/socraticEngine';
+import {
+  queryConversationalLLM,
+  ADVANCED_AI_SYSTEM_PROMPT,
+  loadLLMSettings,
+  saveLLMSettings,
+  LLMSettings
+} from '../../services/llmService';
+import { matchVisualModelFromPrompt } from '../../services/visualExplanationService';
 import { VisualModelConfig } from '../../types/visualEngine';
 import {
   Bot, Send, Sparkles, RefreshCw, Lightbulb, Compass,
-  GraduationCap, Brain, Eye, EyeOff, Globe, HelpCircle, CheckCircle2
+  Settings, Eye, EyeOff, Globe, HelpCircle, CheckCircle2, X
 } from 'lucide-react';
 
 interface ChatMessage {
@@ -66,13 +74,16 @@ export const SocraticTutor: React.FC = () => {
   const [isTyping, setIsTyping] = useState(false);
   const [revealedHints, setRevealedHints] = useState<Record<string, number>>({});
   const [expandedVisuals, setExpandedVisuals] = useState<Record<string, boolean>>({});
+  const [showSettings, setShowSettings] = useState(false);
+  const [llmSettings, setLlmSettings] = useState<LLMSettings>(() => loadLLMSettings());
+  const [activeEngineLabel, setActiveEngineLabel] = useState<string>('Live Cloud AI');
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, isTyping]);
 
-  const sendMessage = (textToSend?: string) => {
+  const sendMessage = async (textToSend?: string) => {
     const text = (textToSend ?? inputValue).trim();
     if (!text || isTyping) return;
 
@@ -84,11 +95,46 @@ export const SocraticTutor: React.FC = () => {
       timestamp: new Date()
     };
 
-    setMessages(prev => [...prev, studentMsg]);
+    const updatedMessages = [...messages, studentMsg];
+    setMessages(updatedMessages);
     if (!textToSend) setInputValue('');
     setIsTyping(true);
 
-    setTimeout(() => {
+    // Build full conversational history for contextual reasoning
+    const history = updatedMessages.map(m => ({
+      role: (m.sender === 'student' ? 'user' : 'assistant') as 'user' | 'assistant',
+      content: m.text
+    }));
+
+    const adaptiveSystemPrompt = `${ADVANCED_AI_SYSTEM_PROMPT}\n\nCurrent Student Calibration:\n- Level: ${context.studentLevel}\n- Preferred Style: ${context.teachingStyle} (if 'socratic', guide with thought-provoking questions when helpful; if 'direct', explain clearly without withholding the answer; if 'balanced', combine clear explanation with a follow-up question when appropriate).`;
+
+    try {
+      const { reply, providerUsed } = await queryConversationalLLM(history, adaptiveSystemPrompt);
+      setActiveEngineLabel(providerUsed);
+
+      // Attach optional interactive visual model only if the prompt is clearly math/physics/stats visualizable
+      const lower = text.toLowerCase();
+      const shouldAttachVisual =
+        lower.includes('derivative') || lower.includes('tangent') || lower.includes('integral') ||
+        lower.includes('riemann') || lower.includes('unit circle') || lower.includes('sine') ||
+        lower.includes('projectile') || lower.includes('basketball') || lower.includes('(a+b)') ||
+        lower.includes('balance') || lower.includes('cylinder') || lower.includes('normal distribution') ||
+        lower.includes('compound interest');
+
+      const tutorMsg: ChatMessage = {
+        id: `t_${Date.now()}`,
+        sender: 'tutor',
+        text: reply,
+        visualModel: shouldAttachVisual ? matchVisualModelFromPrompt(text) : undefined,
+        timestamp: new Date()
+      };
+
+      setContext(prev => ({ ...prev, turnCount: prev.turnCount + 1 }));
+      setMessages(prev => [...prev, tutorMsg]);
+      sound.playSuccess();
+    } catch {
+      // Offline / network fallback to local Socratic reasoning engine
+      setActiveEngineLabel('Offline Reasoning Engine');
       const reply = generateSocraticResponse(text, context);
       setContext(reply.updatedContext);
 
@@ -108,9 +154,10 @@ export const SocraticTutor: React.FC = () => {
       };
 
       setMessages(prev => [...prev, tutorMsg]);
-      setIsTyping(false);
       sound.playSuccess();
-    }, 400);
+    } finally {
+      setIsTyping(false);
+    }
   };
 
   const clearChat = () => {
@@ -200,6 +247,22 @@ export const SocraticTutor: React.FC = () => {
           </div>
 
           <button
+            onClick={() => {
+              sound.playClick();
+              setShowSettings(!showSettings);
+            }}
+            className={`px-3 py-2 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition-all ${
+              showSettings
+                ? 'bg-violet-600 text-white border-violet-400'
+                : 'bg-slate-950 border-slate-800 text-slate-300 hover:text-white'
+            }`}
+            title="Configure AI Provider"
+          >
+            <Settings size={13} />
+            <span>Engine</span>
+          </button>
+
+          <button
             onClick={clearChat}
             className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-slate-300 hover:text-white text-xs font-bold flex items-center gap-1.5"
           >
@@ -209,9 +272,77 @@ export const SocraticTutor: React.FC = () => {
         </div>
       </div>
 
+      {/* Optional AI Engine Settings Drawer */}
+      {showSettings && (
+        <div className="p-5 rounded-2xl bg-[#09071c] border border-violet-500/35 space-y-4 animate-fadeIn">
+          <div className="flex items-center justify-between">
+            <div>
+              <h3 className="text-sm font-bold text-white">AI Intelligence Engine Configuration</h3>
+              <p className="text-xs text-slate-400">
+                Uses Free Live Cloud AI by default with zero setup, or connect your own OpenAI / Groq / OpenRouter key (stored locally in your browser only).
+              </p>
+            </div>
+            <button onClick={() => setShowSettings(false)} className="text-slate-400 hover:text-white">
+              <X size={16} />
+            </button>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+            <div>
+              <label className="text-[10px] font-bold uppercase text-slate-400 block mb-1">Provider</label>
+              <select
+                value={llmSettings.provider}
+                onChange={e => {
+                  const next = { ...llmSettings, provider: e.target.value as LLMSettings['provider'] };
+                  setLlmSettings(next);
+                  saveLLMSettings(next);
+                }}
+                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white outline-none"
+              >
+                <option value="free_public">Free Cloud AI (No Key Needed)</option>
+                <option value="groq">Groq (Llama 3.3 70B)</option>
+                <option value="openrouter">OpenRouter</option>
+                <option value="openai">OpenAI (GPT-4o-mini)</option>
+                <option value="custom">Custom OpenAI-Compatible</option>
+              </select>
+            </div>
+            <div>
+              <label className="text-[10px] font-bold uppercase text-slate-400 block mb-1">Model Name</label>
+              <input
+                type="text"
+                value={llmSettings.model}
+                onChange={e => {
+                  const next = { ...llmSettings, model: e.target.value };
+                  setLlmSettings(next);
+                  saveLLMSettings(next);
+                }}
+                placeholder="openai / llama-3.3-70b-versatile"
+                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white outline-none"
+              />
+            </div>
+            <div>
+              <label className="text-[10px] font-bold uppercase text-slate-400 block mb-1">API Key (Optional)</label>
+              <input
+                type="password"
+                value={llmSettings.apiKey}
+                onChange={e => {
+                  const next = { ...llmSettings, apiKey: e.target.value };
+                  setLlmSettings(next);
+                  saveLLMSettings(next);
+                }}
+                placeholder={llmSettings.provider === 'free_public' ? 'Not required for Free Cloud AI' : 'sk-...'}
+                className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white outline-none"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Live Context Memory Bar */}
       <div className="px-5 py-3 rounded-2xl bg-[#070514]/90 border border-violet-500/20 flex flex-wrap items-center justify-between gap-3 text-xs">
         <div className="flex flex-wrap items-center gap-4">
+          <span className="text-slate-400">
+            Engine: <strong className="text-emerald-300">{activeEngineLabel}</strong>
+          </span>
           <span className="text-slate-400">
             Discipline: <strong className="text-fuchsia-300 uppercase">{context.activeDiscipline.replace('_', ' ')}</strong>
           </span>
@@ -260,9 +391,9 @@ export const SocraticTutor: React.FC = () => {
                       : 'bg-slate-950/90 border border-violet-500/25 text-slate-200 rounded-tl-sm shadow-lg'
                   }`}
                 >
-                  {/* Prose */}
-                  <div className="text-sm leading-relaxed whitespace-pre-wrap">
-                    {msg.text}
+                  {/* Prose with inline/block KaTeX & bold formatting */}
+                  <div className="text-sm leading-relaxed space-y-2">
+                    <RichMessageText text={msg.text} />
                   </div>
 
                   {/* Key Formula */}
@@ -434,5 +565,50 @@ export const SocraticTutor: React.FC = () => {
         </div>
       </div>
     </div>
+  );
+};
+
+const RichMessageText: React.FC<{ text: string }> = ({ text }) => {
+  const blocks = text.split('\n');
+  return (
+    <>
+      {blocks.map((line, i) => {
+        const trimmed = line.trim();
+        if (!trimmed) return <div key={i} className="h-1" />;
+
+        if (trimmed.startsWith('$$') && trimmed.endsWith('$$') && trimmed.length > 4) {
+          return (
+            <div key={i} className="my-2 p-2.5 rounded-xl bg-slate-900/90 border border-violet-500/20 text-center overflow-x-auto">
+              <MathView math={trimmed.slice(2, -2)} block />
+            </div>
+          );
+        }
+
+        const parts = line.split(/(\$[^$]+\$)/g);
+        return (
+          <p key={i} className="leading-relaxed">
+            {parts.map((part, idx) => {
+              if (part.startsWith('$') && part.endsWith('$') && part.length > 2) {
+                return <MathView key={idx} math={part.slice(1, -1)} />;
+              }
+              const boldSplit = part.split(/(\*\*[^*]+\*\*)/g);
+              return (
+                <span key={idx}>
+                  {boldSplit.map((seg, bIdx) =>
+                    seg.startsWith('**') && seg.endsWith('**') ? (
+                      <strong key={bIdx} className="text-white font-semibold">
+                        {seg.slice(2, -2)}
+                      </strong>
+                    ) : (
+                      seg
+                    )
+                  )}
+                </span>
+              );
+            })}
+          </p>
+        );
+      })}
+    </>
   );
 };

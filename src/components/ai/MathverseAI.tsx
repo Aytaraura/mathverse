@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { MathAIMessage, solveMathOffline, analyzeStudentWork } from '../../services/aiMathService';
+import { queryConversationalLLM, ADVANCED_AI_SYSTEM_PROMPT } from '../../services/llmService';
 import { matchVisualModelFromPrompt } from '../../services/visualExplanationService';
 import { VisualExplanationCanvas } from '../visuals/VisualExplanationCanvas';
 import { MathView } from '../common/MathView';
@@ -126,7 +127,7 @@ export const MathverseAI: React.FC<MathverseAIProps> = ({ initialPrompt, onNavig
     e.target.value = '';
   };
 
-  const handleSendMessage = (textToSend?: string) => {
+  const handleSendMessage = async (textToSend?: string) => {
     const rawText = (textToSend || inputText).trim();
     if (!rawText && !uploadedImage) return;
 
@@ -143,52 +144,74 @@ export const MathverseAI: React.FC<MathverseAIProps> = ({ initialPrompt, onNavig
       timestamp: Date.now()
     };
 
-    setMessages(prev => [...prev, newMsg]);
+    const updatedMsgs = [...messages, newMsg];
+    setMessages(updatedMsgs);
     setInputText('');
     setUploadedImage(null);
     setIsTyping(true);
 
-    // Solve query using offline multi-tier mathematical engine + Visual Explanation Engine
-    setTimeout(() => {
-      let botResponse: MathAIMessage;
-      const queryForVisual = currentImage ? `${text} ${currentImage.name}` : text;
+    const queryForVisual = currentImage ? `${text} ${currentImage.name}` : text;
 
-      if (isErrorDetectorMode) {
-        const analysis = analyzeStudentWork(text);
-        botResponse = {
-          id: 'bot_' + Date.now(),
-          sender: 'assistant',
-          text: analysis.hasError
-            ? `**Error Detected in Your Work:**\n\n${analysis.explanation}`
-            : `**Verified Work:**\n\n${analysis.explanation}`,
-          latex: analysis.correction,
-          errorAnalysis: analysis,
-          visualModel: matchVisualModelFromPrompt(queryForVisual),
-          hints: ['Always double-check signs when applying the product rule or expanding binomials.'],
-          timestamp: Date.now()
-        };
-      } else {
-        const result = solveMathOffline(queryForVisual, explanationMode);
-        botResponse = {
-          id: 'bot_' + Date.now(),
-          sender: 'assistant',
-          text: currentImage
-            ? `**Image Problem Interpreted (${currentImage.name}):**\n\n${result.text}`
-            : result.text,
-          latex: result.latex,
-          steps: result.steps,
-          hints: result.hints,
-          alternativeSolution: result.alternativeSolution,
-          visualModel: result.visualModel,
-          timestamp: Date.now()
-        };
-      }
-
+    if (isErrorDetectorMode) {
+      const analysis = analyzeStudentWork(text);
+      const botResponse: MathAIMessage = {
+        id: 'bot_' + Date.now(),
+        sender: 'assistant',
+        text: analysis.hasError
+          ? `**Error Detected in Your Work:**\n\n${analysis.explanation}`
+          : `**Verified Work:**\n\n${analysis.explanation}`,
+        latex: analysis.correction,
+        errorAnalysis: analysis,
+        visualModel: matchVisualModelFromPrompt(queryForVisual),
+        hints: ['Always double-check signs when applying the product rule or expanding binomials.'],
+        timestamp: Date.now()
+      };
       setMessages(prev => [...prev, botResponse]);
       setExpandedVisuals(prev => ({ ...prev, [botResponse.id]: showVisualsGlobal }));
       setIsTyping(false);
       sound.playSuccess();
-    }, 450);
+      return;
+    }
+
+    try {
+      const history = updatedMsgs.map(m => ({
+        role: (m.sender === 'user' ? 'user' : 'assistant') as 'user' | 'assistant',
+        content: m.text
+      }));
+      const sysPrompt = `${ADVANCED_AI_SYSTEM_PROMPT}\nYou are Hypatia AI in Mathverse. Mode: ${explanationMode === 'simple' ? 'Clear & intuitive for high school students' : 'Rigorous & thorough for college/Olympiad students'}.`;
+      const { reply } = await queryConversationalLLM(history, sysPrompt);
+
+      const botResponse: MathAIMessage = {
+        id: 'bot_' + Date.now(),
+        sender: 'assistant',
+        text: currentImage ? `**Image Problem (${currentImage.name}):**\n\n${reply}` : reply,
+        visualModel: matchVisualModelFromPrompt(queryForVisual),
+        timestamp: Date.now()
+      };
+      setMessages(prev => [...prev, botResponse]);
+      setExpandedVisuals(prev => ({ ...prev, [botResponse.id]: showVisualsGlobal }));
+      sound.playSuccess();
+    } catch {
+      const result = solveMathOffline(queryForVisual, explanationMode);
+      const botResponse: MathAIMessage = {
+        id: 'bot_' + Date.now(),
+        sender: 'assistant',
+        text: currentImage
+          ? `**Image Problem Interpreted (${currentImage.name}):**\n\n${result.text}`
+          : result.text,
+        latex: result.latex,
+        steps: result.steps,
+        hints: result.hints,
+        alternativeSolution: result.alternativeSolution,
+        visualModel: result.visualModel,
+        timestamp: Date.now()
+      };
+      setMessages(prev => [...prev, botResponse]);
+      setExpandedVisuals(prev => ({ ...prev, [botResponse.id]: showVisualsGlobal }));
+      sound.playSuccess();
+    } finally {
+      setIsTyping(false);
+    }
   };
 
   const insertMathSymbol = (sym: string) => {
