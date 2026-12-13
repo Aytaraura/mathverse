@@ -33,6 +33,11 @@ jobs:
         run: npm ci
 
       - name: Build
+        env:
+          VITE_GEMINI_PRIMARY_MODEL: gemini-3.8-flash
+          VITE_GEMINI_FALLBACK_MODELS: gemini-3.6-flash,gemini-3.5-flash-lite
+          VITE_GEMINI_MAX_OUTPUT_TOKENS: '65536'
+          VITE_GEMINI_API_KEY: ${{ secrets.VITE_GEMINI_API_KEY }}
         run: npm run build
 
       - name: Copy 200.html for SPA routing
@@ -49,14 +54,3 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
-  yefbwer hdcv e
-  \gyeghfe ehyehf e\
-
-  bfegfve ehfyegf fygwefwe fd
-
-  \befwged ger euenw erhwe
-  evfwgwegvf
-
-  edgvwe vd
-
-  

@@ -15,11 +15,17 @@ import {
   saveLLMSettings,
   LLMSettings
 } from '../../services/llmService';
+import {
+  streamGeminiWithFallback,
+  getGeminiApiKey,
+  saveGeminiApiKey,
+  getConfiguredGeminiModels
+} from '../../services/geminiService';
 import { matchVisualModelFromPrompt } from '../../services/visualExplanationService';
 import { VisualModelConfig } from '../../types/visualEngine';
 import {
   Bot, Send, Sparkles, RefreshCw, Lightbulb, Compass,
-  Settings, Eye, EyeOff, Globe, HelpCircle, CheckCircle2, X
+  Settings, Eye, EyeOff, Globe, HelpCircle, CheckCircle2, X, Key, AlertTriangle
 } from 'lucide-react';
 
 interface ChatMessage {
@@ -34,6 +40,8 @@ interface ChatMessage {
   interdisciplinaryLink?: string;
   visualModel?: VisualModelConfig;
   detectedIntent?: string;
+  modelUsed?: string;
+  fallbackNotice?: string;
   timestamp: Date;
 }
 
@@ -70,13 +78,17 @@ export const SocraticTutor: React.FC = () => {
     }
   ]);
 
+  const geminiConfig = getConfiguredGeminiModels();
+  const [geminiKey, setGeminiKey] = useState<string>(() => getGeminiApiKey());
   const [inputValue, setInputValue] = useState('');
   const [isTyping, setIsTyping] = useState(false);
   const [revealedHints, setRevealedHints] = useState<Record<string, number>>({});
   const [expandedVisuals, setExpandedVisuals] = useState<Record<string, boolean>>({});
   const [showSettings, setShowSettings] = useState(false);
   const [llmSettings, setLlmSettings] = useState<LLMSettings>(() => loadLLMSettings());
-  const [activeEngineLabel, setActiveEngineLabel] = useState<string>('Live Cloud AI');
+  const [activeEngineLabel, setActiveEngineLabel] = useState<string>(
+    () => (getGeminiApiKey() ? `Gemini (${geminiConfig.primary})` : 'Gemini (Set Free Key) • Backup Active')
+  );
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -100,32 +112,103 @@ export const SocraticTutor: React.FC = () => {
     if (!textToSend) setInputValue('');
     setIsTyping(true);
 
-    // Build full conversational history for contextual reasoning
+    const adaptiveSystemPrompt = `${ADVANCED_AI_SYSTEM_PROMPT}\n\nCurrent Student Calibration:\n- Level: ${context.studentLevel}\n- Preferred Style: ${context.teachingStyle} (if 'socratic', guide with thought-provoking questions when helpful; if 'direct', explain clearly without withholding the answer; if 'balanced', combine clear explanation with a follow-up question when appropriate).`;
+
+    const lower = text.toLowerCase();
+    const shouldAttachVisual =
+      lower.includes('derivative') || lower.includes('tangent') || lower.includes('integral') ||
+      lower.includes('riemann') || lower.includes('unit circle') || lower.includes('sine') ||
+      lower.includes('projectile') || lower.includes('basketball') || lower.includes('(a+b)') ||
+      lower.includes('balance') || lower.includes('cylinder') || lower.includes('normal distribution') ||
+      lower.includes('compound interest');
+    const matchedVisual = shouldAttachVisual ? matchVisualModelFromPrompt(text) : undefined;
+
+    // 1. PRIMARY ENGINE: Official Google Gemini API with Real-Time SSE Streaming & Free-Tier Fallback
+    if (getGeminiApiKey()) {
+      const streamMsgId = `t_stream_${Date.now()}`;
+      const geminiHistory = updatedMessages.map(m => ({
+        role: (m.sender === 'student' ? 'user' : 'model') as 'user' | 'model',
+        text: m.text
+      }));
+
+      // Create placeholder bubble for live token streaming
+      setMessages(prev => [
+        ...prev,
+        {
+          id: streamMsgId,
+          sender: 'tutor',
+          text: '',
+          modelUsed: geminiConfig.primary,
+          visualModel: matchedVisual,
+          timestamp: new Date()
+        }
+      ]);
+
+      try {
+        const result = await streamGeminiWithFallback(
+          geminiHistory,
+          adaptiveSystemPrompt,
+          (partialText, modelId, usedFallback, fallbackNotice) => {
+            setActiveEngineLabel(usedFallback ? `${modelId} (Fallback)` : modelId);
+            setMessages(prev =>
+              prev.map(m =>
+                m.id === streamMsgId
+                  ? {
+                      ...m,
+                      text: partialText,
+                      modelUsed: modelId,
+                      fallbackNotice: usedFallback ? fallbackNotice : undefined
+                    }
+                  : m
+              )
+            );
+          }
+        );
+
+        setActiveEngineLabel(result.usedFallback ? `${result.activeModel} (Fallback)` : result.activeModel);
+        setMessages(prev =>
+          prev.map(m =>
+            m.id === streamMsgId
+              ? {
+                  ...m,
+                  text: result.text,
+                  modelUsed: result.activeModel,
+                  fallbackNotice: result.fallbackNotice
+                }
+              : m
+          )
+        );
+        setContext(prev => ({ ...prev, turnCount: prev.turnCount + 1 }));
+        setIsTyping(false);
+        sound.playSuccess();
+        return;
+      } catch (geminiErr) {
+        // Remove empty placeholder stream bubble if all Gemini models failed before emitting text
+        setMessages(prev => prev.filter(m => !(m.id === streamMsgId && !m.text.trim())));
+        const errMsg = geminiErr instanceof Error ? geminiErr.message : 'Gemini unavailable';
+        setActiveEngineLabel(`Backup after Gemini error (${errMsg.slice(0, 32)})`);
+      }
+    }
+
+    // 2. SECONDARY BACKUP: Free Public / BYOK OpenAI-Compatible Endpoint
     const history = updatedMessages.map(m => ({
       role: (m.sender === 'student' ? 'user' : 'assistant') as 'user' | 'assistant',
       content: m.text
     }));
 
-    const adaptiveSystemPrompt = `${ADVANCED_AI_SYSTEM_PROMPT}\n\nCurrent Student Calibration:\n- Level: ${context.studentLevel}\n- Preferred Style: ${context.teachingStyle} (if 'socratic', guide with thought-provoking questions when helpful; if 'direct', explain clearly without withholding the answer; if 'balanced', combine clear explanation with a follow-up question when appropriate).`;
-
     try {
       const { reply, providerUsed } = await queryConversationalLLM(history, adaptiveSystemPrompt);
-      setActiveEngineLabel(providerUsed);
-
-      // Attach optional interactive visual model only if the prompt is clearly math/physics/stats visualizable
-      const lower = text.toLowerCase();
-      const shouldAttachVisual =
-        lower.includes('derivative') || lower.includes('tangent') || lower.includes('integral') ||
-        lower.includes('riemann') || lower.includes('unit circle') || lower.includes('sine') ||
-        lower.includes('projectile') || lower.includes('basketball') || lower.includes('(a+b)') ||
-        lower.includes('balance') || lower.includes('cylinder') || lower.includes('normal distribution') ||
-        lower.includes('compound interest');
+      setActiveEngineLabel(`${providerUsed} (Backup — Gemini Key Needed for Primary)`);
 
       const tutorMsg: ChatMessage = {
         id: `t_${Date.now()}`,
         sender: 'tutor',
         text: reply,
-        visualModel: shouldAttachVisual ? matchVisualModelFromPrompt(text) : undefined,
+        modelUsed: providerUsed,
+        fallbackNotice: !getGeminiApiKey()
+          ? 'Add a free Google Gemini API key under Engine to use Gemini 3.8 Flash as your primary model.'
+          : undefined,
+        visualModel: matchedVisual,
         timestamp: new Date()
       };
 
@@ -133,8 +216,8 @@ export const SocraticTutor: React.FC = () => {
       setMessages(prev => [...prev, tutorMsg]);
       sound.playSuccess();
     } catch {
-      // Offline / network fallback to local Socratic reasoning engine
-      setActiveEngineLabel('Offline Reasoning Engine');
+      // 3. OFFLINE FALLBACK: Local Socratic Reasoning Engine
+      setActiveEngineLabel('Offline Socratic Engine');
       const reply = generateSocraticResponse(text, context);
       setContext(reply.updatedContext);
 
@@ -150,6 +233,10 @@ export const SocraticTutor: React.FC = () => {
         interdisciplinaryLink: reply.interdisciplinaryLink,
         visualModel: reply.visualModel,
         detectedIntent: reply.detectedIntent,
+        modelUsed: 'Offline Socratic Engine',
+        fallbackNotice: !getGeminiApiKey()
+          ? 'Running offline reasoning fallback. Add a free Gemini API key in Engine to unlock Gemini 3.8 Flash.'
+          : 'Network/Gemini temporarily unavailable — switched transparently to Offline Socratic Engine.',
         timestamp: new Date()
       };
 
@@ -277,18 +364,76 @@ export const SocraticTutor: React.FC = () => {
         <div className="p-5 rounded-2xl bg-[#09071c] border border-violet-500/35 space-y-4 animate-fadeIn">
           <div className="flex items-center justify-between">
             <div>
-              <h3 className="text-sm font-bold text-white">AI Intelligence Engine Configuration</h3>
-              <p className="text-xs text-slate-400">
-                Uses Free Live Cloud AI by default with zero setup, or connect your own OpenAI / Groq / OpenRouter key (stored locally in your browser only).
+              <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                <Key size={15} className="text-amber-400" />
+                Google Gemini Primary Engine & Free-Tier Fallback
+              </h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Official Gemini API Free Tier (zero billing required). Get a free API key in 10 seconds at{' '}
+                <a
+                  href="https://aistudio.google.com/apikey"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-fuchsia-300 underline hover:text-fuchsia-200"
+                >
+                  aistudio.google.com/apikey
+                </a>
+                .
               </p>
             </div>
             <button onClick={() => setShowSettings(false)} className="text-slate-400 hover:text-white">
               <X size={16} />
             </button>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+
+          {/* Primary Gemini Configuration Card */}
+          <div className="p-4 rounded-xl bg-slate-950/90 border border-violet-500/30 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="px-2 py-0.5 rounded bg-violet-500/20 text-violet-300 border border-violet-500/30 font-mono font-bold">
+                  Primary: {geminiConfig.primary}
+                </span>
+                <span className="px-2 py-0.5 rounded bg-fuchsia-500/15 text-fuchsia-300 border border-fuchsia-500/30 font-mono">
+                  Fallbacks: {geminiConfig.fallbacks.join(' → ')}
+                </span>
+                <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-mono">
+                  Max Output: {geminiConfig.maxOutputTokens.toLocaleString()} tokens
+                </span>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2 items-center">
+              <input
+                type="password"
+                value={geminiKey}
+                onChange={e => {
+                  const val = e.target.value;
+                  setGeminiKey(val);
+                  saveGeminiApiKey(val);
+                  setActiveEngineLabel(val.trim() ? `Gemini (${geminiConfig.primary})` : 'Gemini (Set Free Key) • Backup Active');
+                }}
+                placeholder="Paste your free Google Gemini API key (AIza...) — stored locally in browser"
+                className="flex-1 w-full bg-slate-900 border border-violet-500/30 rounded-xl px-3 py-2 text-xs text-white outline-none focus:ring-2 focus:ring-fuchsia-500"
+              />
+              {geminiKey && (
+                <button
+                  onClick={() => {
+                    setGeminiKey('');
+                    saveGeminiApiKey('');
+                    setActiveEngineLabel('Gemini (Set Free Key) • Backup Active');
+                  }}
+                  className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs text-slate-300 font-semibold shrink-0"
+                >
+                  Clear Key
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Secondary / Backup Provider Settings */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs pt-2 border-t border-slate-800/80">
             <div>
-              <label className="text-[10px] font-bold uppercase text-slate-400 block mb-1">Provider</label>
+              <label className="text-[10px] font-bold uppercase text-slate-400 block mb-1">Backup Provider (When No Gemini Key)</label>
               <select
                 value={llmSettings.provider}
                 onChange={e => {
@@ -298,15 +443,15 @@ export const SocraticTutor: React.FC = () => {
                 }}
                 className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white outline-none"
               >
-                <option value="free_public">Free Cloud AI (No Key Needed)</option>
+                <option value="free_public">Free Cloud AI (Zero-Config Backup)</option>
                 <option value="groq">Groq (Llama 3.3 70B)</option>
                 <option value="openrouter">OpenRouter</option>
-                <option value="openai">OpenAI (GPT-4o-mini)</option>
+                <option value="openai">OpenAI</option>
                 <option value="custom">Custom OpenAI-Compatible</option>
               </select>
             </div>
             <div>
-              <label className="text-[10px] font-bold uppercase text-slate-400 block mb-1">Model Name</label>
+              <label className="text-[10px] font-bold uppercase text-slate-400 block mb-1">Backup Model Name</label>
               <input
                 type="text"
                 value={llmSettings.model}
@@ -320,7 +465,7 @@ export const SocraticTutor: React.FC = () => {
               />
             </div>
             <div>
-              <label className="text-[10px] font-bold uppercase text-slate-400 block mb-1">API Key (Optional)</label>
+              <label className="text-[10px] font-bold uppercase text-slate-400 block mb-1">Backup API Key (Optional)</label>
               <input
                 type="password"
                 value={llmSettings.apiKey}
@@ -329,7 +474,7 @@ export const SocraticTutor: React.FC = () => {
                   setLlmSettings(next);
                   saveLLMSettings(next);
                 }}
-                placeholder={llmSettings.provider === 'free_public' ? 'Not required for Free Cloud AI' : 'sk-...'}
+                placeholder={llmSettings.provider === 'free_public' ? 'Not required' : 'sk-...'}
                 className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-white outline-none"
               />
             </div>
@@ -391,9 +536,25 @@ export const SocraticTutor: React.FC = () => {
                       : 'bg-slate-950/90 border border-violet-500/25 text-slate-200 rounded-tl-sm shadow-lg'
                   }`}
                 >
+                  {/* Active Model & Transparent Fallback Disclosure */}
+                  {msg.sender === 'tutor' && (msg.modelUsed || msg.fallbackNotice) && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-violet-500/15 text-[10px] font-mono">
+                      {msg.modelUsed && (
+                        <span className="px-2 py-0.5 rounded bg-violet-500/15 text-violet-300 border border-violet-500/30">
+                          Model: {msg.modelUsed}
+                        </span>
+                      )}
+                      {msg.fallbackNotice && (
+                        <span className="text-amber-300 flex items-center gap-1">
+                          <AlertTriangle size={11} /> {msg.fallbackNotice}
+                        </span>
+                      )}
+                    </div>
+                  )}
+
                   {/* Prose with inline/block KaTeX & bold formatting */}
                   <div className="text-sm leading-relaxed space-y-2">
-                    <RichMessageText text={msg.text} />
+                    <RichMessageText text={msg.text || '...'} />
                   </div>
 
                   {/* Key Formula */}
